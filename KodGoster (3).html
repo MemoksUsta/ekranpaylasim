@@ -1,0 +1,157 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kod Gösterimi</title><style>
+:root{--bg:#10243e;--ink:#eef4ff;--live:#ffcc33;--line:#31527f}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px "Trebuchet MS",system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+header,nav{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px}
+h1{font-size:20px;margin:0 auto 0 0}
+button,input{font:inherit;padding:8px 14px;border-radius:6px;border:2px solid var(--line);background:#183358;color:var(--ink)}
+button{cursor:pointer}button.sel{background:var(--live);color:#10243e}
+main{flex:1;overflow:auto;background:#1e1e1e;border-top:2px solid var(--line)}
+main.drag{outline:4px dashed var(--live);outline-offset:-8px}
+canvas{display:block}p{padding:0 16px}b{color:var(--live);font-size:22px}
+body.hide main,body.hide nav{filter:blur(20px)}
+#people{padding:8px 16px;background:#183358;max-height:30vh;overflow:auto}
+[hidden]{display:none!important}
+@media print{body{display:none}}
+</style></head><body>
+<header><h1>Kod Gösterimi</h1>
+<span id="role"><button id="teach">Kod paylaş (hoca)</button></span>
+<span id="hostbar" hidden>Oda kodu: <b id="code">……</b> <button id="pick">Dosya seç</button> <button id="clear">Temizle</button> <button id="who">Katılanlar (0)</button></span>
+<span id="joinbar"><input id="name" placeholder="Adınız" maxlength="30"> <input id="pin" placeholder="6 haneli kod" maxlength="6"> <button id="join">İzle</button></span>
+<span id="status"></span></header><div id="people" hidden></div><nav id="tabs"></nav><main id="view"></main>
+<input type="file" id="input" multiple hidden>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const ID="kodgoster-oda-";let HOST=false;const $=id=>document.getElementById(id);
+let files=[],active=0,who='',drawn='';
+
+// VS Code koyu tema renkleri
+const RENK={comment:'#6a9955',str:'#ce9178',num:'#b5cea8',ctl:'#c586c0',kw:'#569cd6',fn:'#dcdcaa',type:'#4ec9b0',attr:'#9cdcfe',tag:'#569cd6',base:'#d4d4d4'};
+function highlight(text,name){
+  const ext=(name.match(/\.(\w+)$/)||[])[1]?.toLowerCase()||'';
+  const hash=/^(py|rb|sh|ya?ml|ps1|r|toml)$/.test(ext)||(!ext&&/^\s*(def \w+|from \w+ import|import \w+$)/m.test(text));
+  const rules=[
+    ['comment',(hash?'#.*|':'(?<![:\\\\])\\/\\/.*|')+(ext==='sql'?'--.*|':'')+'\\/\\*[\\s\\S]*?(?:\\*\\/|$)|<!--[\\s\\S]*?(?:-->|$)'],
+    ['str','"""[\\s\\S]*?(?:"""|$)|\\x27\\x27\\x27[\\s\\S]*?(?:\\x27\\x27\\x27|$)|"(?:\\\\.|[^"\\\\\\n])*"?|\\x27(?:\\\\.|[^\\x27\\\\\\n])*\\x27?|`(?:\\\\[\\s\\S]|[^`\\\\])*`?'],
+    ['tag','<\\/?[A-Za-z][\\w-]*(?=[\\s\\/>])|\\/?>'],
+    ['ctl','\\b(?:if|else|elif|for|while|do|switch|case|break|continue|return|try|catch|except|finally|throw|raise|await|yield|import|from|export|default|using|include|pass|with)\\b'],
+    ['kw','\\b(?:const|let|var|function|def|class|new|this|self|true|false|null|undefined|None|True|False|public|private|protected|static|void|int|float|double|bool|boolean|char|string|long|struct|enum|interface|extends|implements|async|lambda|and|or|not|in|is|namespace|typeof|instanceof|override|readonly|final|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE)\\b'],
+    ['num','\\b(?:0x[\\da-fA-F]+|\\d+(?:\\.\\d+)?)\\w*'],
+    ['fn','[A-Za-z_$][\\w$]*(?=\\s*\\()'],
+    ['type','\\b[A-Z][a-z]\\w*'],
+    ['attr',ext==='css'?'[\\w-]+(?=\\s*:)':'[\\w-]+(?==["\\x27{])|(?<=\\.)[A-Za-z_$][\\w$]*'],
+    ['base','[A-Za-z_$][\\w$]*']
+  ];
+  const re=new RegExp(rules.map(([k,p])=>'(?<'+k+'>'+p+')').join('|'),'g');
+  const lines=[[]];
+  const put=(t,c)=>t.split('\n').forEach((part,i)=>{if(i)lines.push([]);if(part)lines[lines.length-1].push([part,c])});
+  let last=0;
+  for(const m of text.matchAll(re)){
+    put(text.slice(last,m.index),RENK.base);
+    put(m[0],RENK[Object.keys(m.groups).find(k=>m.groups[k]!==undefined)]);
+    last=m.index+m[0].length;
+  }
+  put(text.slice(last),RENK.base);
+  return lines;
+}
+
+function draw(){
+  $('tabs').replaceChildren(...files.map((f,i)=>{const b=document.createElement('button');b.textContent=f.name;b.className=i===active?'sel':'';b.onclick=()=>{active=i;draw();$('view').scrollTop=0};return b}));
+  const f=files[active=Math.min(active,Math.max(files.length-1,0))];
+  const key=f?f.name+who+f.text:'';
+  if(key===drawn&&f)return;
+  drawn=key;
+  const top=$('view').scrollTop;
+  $('view').replaceChildren();
+  if(!f){const p=document.createElement('p');p.textContent=HOST?'Kod dosyalarını buraya sürükleyip bırakın ya da Dosya seç düğmesini kullanın. Kopyalanmış kodu Ctrl+V ile de yapıştırabilirsiniz.':'Paylaşılan dosya yok. Hoca "Kod paylaş" düğmesine basar; öğrenci adını ve oda kodunu yazar.';return $('view').append(p)}
+  // Kod, seçilebilir metin yerine resim olarak çizilir
+  const text=f.text.replace(/\r/g,'').replace(/\t/g,'    '),lines=text.split('\n'),colored=highlight(text,f.name),H=22,N=80;
+  const measure=document.createElement('canvas').getContext('2d');measure.font='15px Consolas,monospace';
+  const width=Math.min(4000,Math.max($('view').clientWidth,...lines.map(l=>measure.measureText(l).width+80)));
+  for(let s=0;s<lines.length;s+=N){
+    const part=lines.slice(s,s+N),c=document.createElement('canvas');
+    c.width=width;c.height=part.length*H;
+    const g=c.getContext('2d');g.font=measure.font;g.textBaseline='middle';
+    part.forEach((l,i)=>{const y=i*H+H/2;g.fillStyle='#858585';g.fillText(s+i+1,10,y);let x=64;for(const [t,color] of colored[s+i]){g.fillStyle=color;g.fillText(t,x,y);x+=g.measureText(t).width}});
+    if(!HOST){g.fillStyle='rgba(255,204,51,.14)';g.rotate(-.3);for(let y=0;y<c.height+width;y+=130)for(let x=-width;x<width;x+=320)g.fillText(who,x,y)}
+    $('view').append(c);
+  }
+  $('view').scrollTop=top;
+}
+
+const status=t=>$('status').textContent=t;
+const conns=new Set();
+function showPeople(){
+  $('who').textContent='Katılanlar ('+conns.size+')';
+  const names=[...conns].map((c,i)=>(i+1)+'. '+String(c.metadata?.name||'Adsız').slice(0,30));
+  $('people').replaceChildren(...(names.length?names:['Henüz kimse katılmadı.']).map(n=>{const d=document.createElement('div');d.textContent=n;return d}));
+}
+function startHost(){
+  HOST=true;$('role').hidden=$('joinbar').hidden=true;$('hostbar').hidden=false;
+  const items=new Map();
+  function open(){
+    const pin=String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000);
+    const peer=new Peer(ID+pin);
+    peer.on('open',()=>{$('code').textContent=pin;status('Hazır, 0 izleyici')});
+    peer.on('connection',c=>{
+      c.on('open',()=>{conns.add(c);c.send({files});status(conns.size+' izleyici');showPeople()});
+      c.on('close',()=>{conns.delete(c);status(conns.size+' izleyici');showPeople()});
+    });
+    peer.on('disconnected',()=>{if(!peer.destroyed)peer.reconnect()});
+    peer.on('error',e=>{if(e.type==='unavailable-id'){peer.destroy();open()}else status('Bağlantı hatası: '+e.type)});
+  }
+  function publish(){
+    files=[...items.values()].map(x=>({name:x.name,text:x.text}));draw();
+    conns.forEach(c=>c.send({files}));
+  }
+  async function add(file,handle){
+    if(file.size>500000)return $('status').textContent=file.name+' çok büyük';
+    items.set(file.name,{name:file.name,text:await file.text(),time:file.lastModified,handle});publish();
+  }
+  function addText(t){if(t){items.set('Yapıştırılan kod',{name:'Yapıştırılan kod',text:t});publish()}}
+  document.ondragover=e=>{e.preventDefault();$('view').className='drag'};
+  document.ondragleave=()=>$('view').className='';
+  document.ondrop=e=>{
+    e.preventDefault();$('view').className='';
+    const list=[...e.dataTransfer.items].filter(i=>i.kind==='file');
+    if(!list.length)return addText(e.dataTransfer.getData('text/plain'));
+    list.forEach(i=>{const file=i.getAsFile();const h=i.getAsFileSystemHandle?i.getAsFileSystemHandle():Promise.resolve(null);
+      h.catch(()=>null).then(handle=>{if(file&&(!handle||handle.kind==='file'))add(file,handle)})});
+  };
+  document.onpaste=e=>addText(e.clipboardData.getData('text/plain'));
+  $('pick').onclick=()=>$('input').click();
+  $('input').onchange=e=>{[...e.target.files].forEach(f=>add(f));e.target.value=''};
+  $('who').onclick=()=>{$('people').hidden=!$('people').hidden;showPeople()};
+  $('clear').onclick=()=>{items.clear();publish()};
+  // Sürüklenen dosya kaydedildikçe izleyicilerde de güncellenir
+  setInterval(()=>items.forEach(async x=>{if(!x.handle)return;try{const f=await x.handle.getFile();if(f.lastModified!==x.time)add(f,x.handle)}catch{}}),2000);
+  open();draw();
+}
+function startViewer(){
+  const name=$('name').value.trim(),pin=$('pin').value.trim();
+  if(!name||pin.length!==6)return status('Adınızı ve 6 haneli kodu yazın');
+  who=name;$('role').hidden=true;$('join').disabled=true;status('Bağlanıyor…');
+  const fail=t=>{status(t);$('join').disabled=false;peer.destroy()};
+  const peer=new Peer();
+  const timer=setTimeout(()=>fail('Bağlanılamadı. Başka bir ağ ya da telefon internetiyle deneyin.'),20000);
+  peer.on('error',e=>{clearTimeout(timer);fail(e.type==='peer-unavailable'?'Bu kodla açık oda yok':'Bağlantı hatası: '+e.type)});
+  peer.on('open',()=>{
+    const c=peer.connect(ID+pin,{reliable:true,metadata:{name}});
+    addEventListener('pagehide',()=>peer.destroy());
+    c.on('open',()=>{clearTimeout(timer);status('Bağlı');protect()});
+    c.on('data',m=>{files=m.files;draw()});
+    c.on('close',()=>{files=[];draw();fail('Yayın kapandı')});
+  });
+}
+function protect(){
+  for(const t of ['copy','cut','contextmenu','dragstart'])document.addEventListener(t,e=>{if(!e.target.closest('input'))e.preventDefault()});
+  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&'acspu'.includes(e.key.toLowerCase())&&!e.target.closest('input'))e.preventDefault()});
+  const hide=v=>document.body.classList.toggle('hide',v);
+  addEventListener('blur',()=>hide(true));addEventListener('focus',()=>hide(false));
+  addEventListener('keyup',e=>{if(e.key==='PrintScreen'){hide(true);navigator.clipboard?.writeText('');setTimeout(()=>hide(false),3000)}});
+}
+$('teach').onclick=startHost;
+$('join').onclick=startViewer;
+draw();
+</script></body></html>
